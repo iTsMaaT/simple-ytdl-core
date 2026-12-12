@@ -8,10 +8,6 @@ import { BotGuardSimplified } from "../BotGuard";
 const TEN_MB = 10 * 1024 * 1024;
 const wait = (ms: number) => new Promise((res) => setTimeout(res, ms));
 
-/**
- * requirePoToken: the media requests need a PoToken (GVS token, bound to the video ID), added as the `pot` parameter.
- * requireDecipher: the URLs are signed / throttled and go through youtubei.js's player (needs a JS evaluator).
- */
 export type ClientList = { client: Types.InnerTubeClient, requirePoToken: boolean, requireDecipher: boolean }[];
 
 // Clients that need no PoToken first (yt-dlp's PO Token Guide: VISIONOS and WEB_EMBEDDED need none, MWEB needs one for
@@ -49,7 +45,6 @@ export async function createAdaptiveStreamMultiStep(innertube: Innertube, videoI
         ytdlDebugger.debug(`Attempting to download video using ${client.client}...`);
         try {
             if (client.requirePoToken && !poToken) {
-                // Media (GVS) tokens are bound to the video ID now, not to the session (BgUtils README, yt-dlp PO Token Guide)
                 const botguard = await BotGuardSimplified.create(innertube);
                 poToken = await botguard.createBindingToken(videoId);
             }
