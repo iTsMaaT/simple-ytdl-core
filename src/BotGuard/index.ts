@@ -82,7 +82,7 @@ export class BotGuardSimplified {
 
     static async create(innertube: Innertube, force = false) {
         if (bgSimplified && !force) return bgSimplified;
-        if (bgSimplified) await bgSimplified.kill().catch(() => null);
+        const previous = bgSimplified;
 
         const workerPath = path.join(
             __dirname,
@@ -102,6 +102,9 @@ export class BotGuardSimplified {
 
         const botguardSimplified = new BotGuardSimplified(innertube, worker);
         bgSimplified = botguardSimplified;
+        // Stopped only once the new worker is in place (no await before this point): a create() meanwhile gets the new
+        // one instead of spawning a second worker
+        if (previous) await previous.kill().catch(() => null);
 
         return botguardSimplified;
     }
