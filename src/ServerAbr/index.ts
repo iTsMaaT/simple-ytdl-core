@@ -149,6 +149,9 @@ export async function createSabrStream(innertube: Innertube, videoId: string, op
 
     const sabrFormats: SabrFormat[] = playerResponse.streaming_data?.adaptive_formats.map(buildSabrFormat).filter(f => f.isOriginal ?? true) || [];
 
+    // Set when YouTube rejects the attestation (see streamProtectionStatusUpdate below)
+    let sessionRefresh: Promise<void> | undefined;
+
     const serverAbrStream = new SabrStream({
         formats: sabrFormats,
         serverAbrStreamingUrl,
@@ -194,6 +197,8 @@ export async function createSabrStream(innertube: Innertube, videoId: string, op
                 };
             },
             onMintPoToken: async () => {
+                // The re-mint that follows a rejection must come from the new session, not the rejected one
+                await sessionRefresh;
                 const minter = await BotGuardSimplified.create(innertube);
                 return minter.createUnsafeBindingToken(videoId);
             },
@@ -218,17 +223,16 @@ export async function createSabrStream(innertube: Innertube, videoId: string, op
     // Stream protection: 2 = attestation pending, 3 = rejected. googlevideo re-mints a token for each (onMintPoToken) and
     // fails once the server's retry budget is spent. A rejection means YouTube distrusts the BotGuard session: replace it
     // once (new challenge and integrity token), so the next re-mints come from a fresh attestation instead of the same one.
+    // The refresh promise is set synchronously here, and googlevideo calls onMintPoToken after emitting this event.
     let lastProtectionStatus: number | undefined;
-    let sessionRefreshed = false;
     serverAbrStream.on("streamProtectionStatusUpdate", (update) => {
         if (update.status !== lastProtectionStatus) {
             ytdlDebugger.debug(`Stream protection status: ${update.status} (max retries: ${update.maxRetries ?? "default"})`);
             lastProtectionStatus = update.status;
         }
-        if (update.status === 3 && !sessionRefreshed) {
-            sessionRefreshed = true;
+        if (update.status === 3 && !sessionRefresh) {
             ytdlDebugger.debug("YouTube rejected the PoToken: creating a new BotGuard session");
-            BotGuardSimplified.create(innertube)
+            sessionRefresh = BotGuardSimplified.create(innertube)
                 .then(minter => minter.refreshSession())
                 .catch(err => ytdlDebugger.debug(`Couldn't refresh the BotGuard session: ${err instanceof Error ? err.message : err}`));
         }
