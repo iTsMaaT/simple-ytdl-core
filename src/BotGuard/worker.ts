@@ -18,6 +18,8 @@ process.on("disconnect", () => process.exit(0));
 
 let bgSimplified: BotGuardSimplifiedWorker | undefined = undefined;
 let bgSimplifiedPromise: Promise<BotGuardSimplifiedWorker> | undefined = undefined;
+// Bumped by ShutDown: a session whose creation was already in flight is discarded instead of becoming the current one
+let generation = 0;
 const requestKey = 'O43z0dpjhgX20SCx4KAo';
 
 // The worker has its own ytdlDebugger: send its messages to the main thread's
@@ -28,6 +30,7 @@ const SESSION_REFRESH_MARGIN_MS = 10 * 60 * 1000;
 process.on("message", async (value: GenerateToken | Shutdown | Refresh) => {
     try {
         if (value.op === BotguardOperations.ShutDown) {
+            generation++;
             bgSimplified?.shutdown();
             send({
                 exec: value.exec,
@@ -100,19 +103,26 @@ class BotGuardSimplifiedWorker {
 
     static async create(agent?: string, force = false): Promise<BotGuardSimplifiedWorker> {
         if (bgSimplified && !force && !bgSimplified.isExpiring) return bgSimplified;
-        // Messages that arrive while the session is being created share it
-        if (bgSimplifiedPromise && !force) return bgSimplifiedPromise;
+        // Messages that arrive while a session is being created share it, refreshes included: two sessions must never be
+        // created at once (they share globalThis), and a session started after the refresh request is a fresh one anyway
+        if (bgSimplifiedPromise) return bgSimplifiedPromise;
         if (bgSimplified) {
             ytdlDebugger.debug(force ? "Recreating the BotGuard session" : "The BotGuard integrity token expires soon, creating a new session");
             bgSimplified.shutdown();
         }
 
-        bgSimplifiedPromise = BotGuardSimplifiedWorker.createSession(agent);
+        const startedIn = generation;
+        const promise = bgSimplifiedPromise = BotGuardSimplifiedWorker.createSession(agent);
         try {
-            bgSimplified = await bgSimplifiedPromise;
-            return bgSimplified;
+            const session = await promise;
+            if (startedIn !== generation) {
+                session.shutdown();
+                throw new Error("The BotGuard worker was shut down while the session was being created");
+            }
+            bgSimplified = session;
+            return session;
         } finally {
-            bgSimplifiedPromise = undefined;
+            if (bgSimplifiedPromise === promise) bgSimplifiedPromise = undefined;
         }
     }
 
@@ -240,6 +250,6 @@ class BotGuardSimplifiedWorker {
         }
 
         this._activeScriptId = undefined;
-        bgSimplified = undefined;
+        if (bgSimplified === this) bgSimplified = undefined;
     }
 }
