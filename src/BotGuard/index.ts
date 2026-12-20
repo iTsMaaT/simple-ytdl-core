@@ -67,15 +67,15 @@ export class BotGuardSimplified {
         });
 
         // Never throw from these handlers: that would crash the host application
-        worker.on("error", (error) => ytdlDebugger.debug(`BotGuard worker error: ${error.message}`));
-        worker.on("exit", (code, signal) => {
-            if (bgSimplified === this) bgSimplified = undefined; // The next create() starts a new one
-            if (this.pending.size) ytdlDebugger.debug(`BotGuard worker exited (code ${code}, signal ${signal}) with ${this.pending.size} pending request(s)`);
-            for (const [execId, request] of this.pending) {
-                this.settle(execId);
-                request.reject(new Error(`The BotGuard worker exited (code ${code}, signal ${signal})`));
-            }
+        worker.on("error", (error) => {
+            ytdlDebugger.debug(`BotGuard worker error: ${error.message}`);
+            // "error" without "exit" (the process could not be spawned, or its IPC channel is gone): the pending
+            // requests would otherwise wait for REQUEST_TIMEOUT_MS. A failed kill() or send() leaves a usable worker.
+            if (worker.pid === undefined || !worker.connected) this.fail(`The BotGuard worker failed: ${error.message}`);
         });
+        worker.on("exit", (code, signal) => this.fail(`The BotGuard worker exited (code ${code}, signal ${signal})`));
+        // Backup for "exit": emitted once the process has ended and its stdio and IPC channel are closed
+        worker.on("close", (code, signal) => this.fail(`The BotGuard worker closed (code ${code}, signal ${signal})`));
 
         this.updateRef();
     }
@@ -127,6 +127,17 @@ export class BotGuardSimplified {
         clearTimeout(request.timer);
         this.pending.delete(execId);
         this.updateRef();
+    }
+
+    /** The worker can't be used anymore: the next create() starts a new one, and the pending requests are rejected. */
+    private fail(reason: string) {
+        if (bgSimplified === this) bgSimplified = undefined;
+        if (!this.pending.size) return;
+        ytdlDebugger.debug(`${reason}, with ${this.pending.size} pending request(s)`);
+        for (const [execId, request] of this.pending) {
+            this.settle(execId);
+            request.reject(new Error(reason));
+        }
     }
 
     private generateExecId() {
